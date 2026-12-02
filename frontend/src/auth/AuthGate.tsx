@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { ShieldCheck, ScrollText, Lock, AlertTriangle } from 'lucide-react';
 import logo from '../assets/argus_logo_light.png';
 import { AuthContext, type CurrentUser } from './context';
+import { SessionWatch, type EndReason, type SessionTimes } from './SessionWatch';
 import './AuthGate.css';
 
 interface Provider { id: string; label: string }
@@ -11,7 +12,18 @@ const SIGNIN_ERRORS: Record<string, string> = {
     failed: 'Sign-in did not complete. Please try again.',
     expired: 'That sign-in attempt expired. Please start again.',
     domain: 'That account is not part of an organisation allowed to use ARGUS.',
+    idle: 'You were signed out after 30 minutes without activity.',
+    'session-limit': 'Your session reached its 8-hour limit. Please sign in again.',
 };
+
+// Why the server ended a session -> the message key above.
+const ENDED_MESSAGE: Record<EndReason, string> = { idle: 'idle', 'max-age': 'session-limit' };
+
+// Reload to the sign-in screen with the reason. A full reload also clears any
+// camera feeds or photos still on screen.
+function onSessionEnded(reason: EndReason) {
+    window.location.assign(`${window.location.pathname}?signin=${ENDED_MESSAGE[reason]}`);
+}
 
 function loginUrl(providerId: string) {
     const returnTo = window.location.pathname === '/' ? '/' : window.location.pathname + window.location.search;
@@ -89,12 +101,12 @@ function Shell({ children }: { children: ReactNode }) {
 type State =
     | { kind: 'loading' }
     | { kind: 'signed-out'; providers: Provider[] }
-    | { kind: 'signed-in'; user: CurrentUser }
+    | { kind: 'signed-in'; user: CurrentUser; times: SessionTimes }
     | { kind: 'error'; message: string };
 
 export function AuthGate({ children }: { children: ReactNode }) {
     const [state, setState] = useState<State>({ kind: 'loading' });
-    const [signinError] = useState(() => {
+    const [signinError, setSigninError] = useState(() => {
         const reason = new URLSearchParams(window.location.search).get('signin');
         return reason ? (SIGNIN_ERRORS[reason] ?? SIGNIN_ERRORS.failed) : null;
     });
@@ -110,11 +122,21 @@ export function AuthGate({ children }: { children: ReactNode }) {
             try {
                 const me = await fetch('/auth/me');
                 if (me.ok) {
-                    const user = (await me.json()) as CurrentUser;
-                    if (!cancelled) setState({ kind: 'signed-in', user });
+                    const data = await me.json();
+                    const { idleRemainingMs, sessionRemainingMs, ...user } = data;
+                    if (!cancelled) setState({
+                        kind: 'signed-in',
+                        user: user as CurrentUser,
+                        times: { idleRemainingMs, sessionRemainingMs },
+                    });
                     return;
                 }
                 if (me.status !== 401) throw new Error(`Unexpected response ${me.status}`);
+                // The session may have just ended (e.g. the page was reloaded after a long break).
+                const { ended } = await me.json().catch(() => ({}));
+                if (!cancelled && (ended === 'idle' || ended === 'max-age')) {
+                    setSigninError(SIGNIN_ERRORS[ENDED_MESSAGE[ended as EndReason]]);
+                }
                 const res = await fetch('/auth/providers');
                 if (!res.ok) throw new Error(`Unexpected response ${res.status}`);
                 const providers = (await res.json()) as Provider[];
@@ -201,5 +223,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
         );
     }
 
-    return <AuthContext.Provider value={{ user, signOut }}>{children}</AuthContext.Provider>;
+    return (
+        <AuthContext.Provider value={{ user, signOut }}>
+            <SessionWatch initial={state.times} onEnded={onSessionEnded} />
+            {children}
+        </AuthContext.Provider>
+    );
 }

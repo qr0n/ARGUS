@@ -17,7 +17,7 @@ import { createRateLimiter } from '../security/rateLimit.js';
 
 const SESSION_COOKIE = 'argus.sid';
 const SESSION_MAX_AGE_MS = 8 * 60 * 60 * 1000; // absolute lifetime: one working shift
-const IDLE_TIMEOUT_MS = 30 * 60 * 1000;        // signed out after 30 minutes without a request
+const IDLE_TIMEOUT_MS = 30 * 60 * 1000;        // signed out after 30 minutes without mouse, keyboard or touch input
 const LOGIN_PENDING_MAX_AGE_MS = 10 * 60 * 1000;
 
 function normalizeOrigin(value) {
@@ -68,7 +68,15 @@ async function createSessionStore() {
     } catch (e) {
         throw new Error(`Could not connect to the session store at ARGUS_REDIS_URL: ${e.message}`);
     }
-    return new RedisStore({ client: redis, prefix: 'argus:sess:' });
+    return new RedisStore({
+        client: redis,
+        prefix: 'argus:sess:',
+        // Expire the key when the session's 8-hour limit is reached (not 8 hours
+        // after the latest request). Sessions still signing in get 10 minutes.
+        ttl: sess => Math.ceil((sess.signedInAt
+            ? sess.signedInAt + SESSION_MAX_AGE_MS - Date.now()
+            : LOGIN_PENDING_MAX_AGE_MS) / 1000),
+    });
 }
 
 /**
@@ -159,29 +167,44 @@ export async function createAuth({ port, extraOrigins = [], onSecurityEvent = ()
         };
     }
 
-    const isIdle = sess => !!sess?.lastSeenAt && Date.now() - sess.lastSeenAt > IDLE_TIMEOUT_MS;
+    // Why a signed-in session must end now ('max-age' or 'idle'), or null.
+    // Both limits are measured from times stored in the session, not from the
+    // cookie: express-session pushes the cookie's expiry forward on every request.
+    function endReason(sess) {
+        if (!sess?.user) return null;
+        const now = Date.now();
+        if (!sess.signedInAt || now - sess.signedInAt > SESSION_MAX_AGE_MS) return 'max-age';
+        if (!sess.lastSeenAt || now - sess.lastSeenAt > IDLE_TIMEOUT_MS) return 'idle';
+        return null;
+    }
 
-    // End sessions that have been idle too long; otherwise record activity
-    // (at most once a minute, to avoid a store write on every request).
-    function idleTimeout(req, res, next) {
-        const sess = req.session;
-        if (!sess?.user) return next();
-        if (isIdle(sess)) {
-            const identity = sess.user, sessionId = req.sessionID;
-            return sess.destroy(() => {
-                emit({ type: 'session-expired', identity, sessionId });
-                next();
-            });
-        }
-        if (!sess.lastSeenAt || Date.now() - sess.lastSeenAt > 60_000) sess.lastSeenAt = Date.now();
-        next();
+    function remainingTimes(sess) {
+        const now = Date.now();
+        return {
+            idleRemainingMs: Math.max(0, sess.lastSeenAt + IDLE_TIMEOUT_MS - now),
+            sessionRemainingMs: Math.max(0, sess.signedInAt + SESSION_MAX_AGE_MS - now),
+        };
+    }
+
+    // End sessions that reached either limit. regenerate() deletes the old
+    // session and leaves an empty one in its place, so later handlers (such as
+    // starting a new sign-in) still have a session to write to.
+    function enforceSessionLimits(req, res, next) {
+        const reason = endReason(req.session);
+        if (!reason) return next();
+        const identity = req.session.user, sessionId = req.sessionID;
+        req.session.regenerate(err => {
+            emit({ type: 'session-expired', reason, identity, sessionId });
+            req.sessionEndReason = reason;
+            next(err);
+        });
     }
 
     const loginLimiter = createRateLimiter({ windowMs: 10 * 60 * 1000, max: 20, name: 'sign-in' });
 
     function install(app) {
         app.use(sessionMiddleware);
-        app.use(idleTimeout);
+        app.use(enforceSessionLimits);
         app.use(originCheck);
 
         app.get('/auth/providers', (req, res) => {
@@ -271,7 +294,7 @@ export async function createAuth({ port, extraOrigins = [], onSecurityEvent = ()
             req.session.regenerate(err => {
                 if (err) return res.status(500).send('Could not start session');
                 req.session.user = identity;
-                req.session.lastSeenAt = Date.now();
+                req.session.signedInAt = req.session.lastSeenAt = Date.now();
                 req.session.save(err2 => {
                     if (err2) return res.status(500).send('Could not start session');
                     const role = roles.roleFor(identity);
@@ -294,16 +317,34 @@ export async function createAuth({ port, extraOrigins = [], onSecurityEvent = ()
         });
 
         // Who am I? 401 = not signed in. role: null = signed in but not granted access.
+        // On a 401, `ended` says why a session just ended ('idle' or 'max-age').
+        // Calling this does not count as activity (the dashboard checks it in the background).
         app.get('/auth/me', (req, res) => {
+            res.set('Cache-Control', 'no-store');
             const identity = currentIdentity(req);
-            if (!identity) return res.status(401).json({ success: false, error: 'Sign-in required' });
+            if (!identity) {
+                return res.status(401).json({ success: false, error: 'Sign-in required', ended: req.sessionEndReason });
+            }
             res.json({
                 provider: identity.provider,
                 sub: identity.sub,
                 email: identity.email,
                 name: identity.name,
                 role: roles.roleFor(identity),
+                ...remainingTimes(req.session),
             });
+        });
+
+        // The dashboard calls this when the person actually uses it (mouse,
+        // keyboard, touch), at most about once a minute. Only this resets the idle
+        // timer: background refreshes don't, so an unattended screen signs out.
+        app.post('/auth/activity', (req, res) => {
+            res.set('Cache-Control', 'no-store');
+            if (!currentIdentity(req)) {
+                return res.status(401).json({ success: false, error: 'Sign-in required', ended: req.sessionEndReason });
+            }
+            req.session.lastSeenAt = Date.now();
+            res.json(remainingTimes(req.session));
         });
     }
 
@@ -318,7 +359,7 @@ export async function createAuth({ port, extraOrigins = [], onSecurityEvent = ()
             // response object is never written to.
             sessionMiddleware(req, {}, () => {
                 const identity = currentIdentity(req);
-                if (!identity || isIdle(req.session)) return resolve(null);
+                if (!identity || endReason(req.session)) return resolve(null);
                 resolve({ identity, role: roles.roleFor(identity), sessionId: req.sessionID });
             });
         });
@@ -331,7 +372,7 @@ export async function createAuth({ port, extraOrigins = [], onSecurityEvent = ()
     function stillAuthorized(sessionId, identity, minRole) {
         return new Promise(resolve => {
             store.get(sessionId, (err, sess) => {
-                if (err || !sess?.user || isIdle(sess)) return resolve(false);
+                if (err || !sess?.user || endReason(sess)) return resolve(false);
                 resolve(roleAtLeast(roles.roleFor(identity), minRole));
             });
         });

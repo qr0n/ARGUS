@@ -63,7 +63,9 @@ const SECURITY_EVENT_TEXT = {
     'login': i => `Signed in (${i.provider}).`,
     'login-no-access': i => `Signed in without access (${i.provider}); not listed in roles.`,
     'logout': () => 'Signed out.',
-    'session-expired': () => 'Session ended after inactivity.',
+    'session-expired': (i, e) => e.reason === 'max-age'
+        ? 'Session ended at the 8-hour limit.'
+        : 'Session ended after 30 minutes without activity.',
 };
 
 // Sign-ins, sign-outs and failures go to the audit log; ending a session also
@@ -72,7 +74,7 @@ function onSecurityEvent(event) {
     const actor = event.identity ? (event.identity.email || event.identity.sub) : 'unknown';
     const text = event.type === 'login-failed'
         ? `Failed sign-in attempt (${event.detail}).`
-        : SECURITY_EVENT_TEXT[event.type]?.(event.identity);
+        : SECURITY_EVENT_TEXT[event.type]?.(event.identity, event);
     if (text) {
         const severity = event.type === 'login-failed' || event.type === 'login-no-access' ? 'warning' : 'info';
         activityLog.append({ activity: text, type: 'auth', severity, status: 'reviewing' }, actor)
