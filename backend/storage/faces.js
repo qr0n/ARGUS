@@ -101,14 +101,23 @@ export function createLocalFaceStore(dir) {
             'Cache-Control': 'private, no-store',
             'Content-Disposition': 'inline',
         });
-        await new Promise((resolve, reject) => {
+        return new Promise((resolve, reject) => {
             const stream = fs.createReadStream(file);
-            stream.on('error', reject);
-            res.on('finish', resolve);
-            res.on('close', resolve);
+            stream.on('error', err => {
+                // Part of the image is already sent: the only option is to cut
+                // the connection (the browser sees a failed load, not a corrupt image).
+                if (res.headersSent) {
+                    res.destroy(err);
+                    return resolve(true);
+                }
+                // Deleted between the check above and opening it: treat as missing.
+                if (err.code === 'ENOENT') return resolve(false);
+                reject(err);
+            });
+            res.on('finish', () => resolve(true));
+            res.on('close', () => resolve(true));
             stream.pipe(res);
         });
-        return true;
     }
 
     return { kind: 'local', list, save, remove, send };
