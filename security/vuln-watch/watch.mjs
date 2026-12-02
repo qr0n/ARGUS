@@ -19,8 +19,10 @@
 
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 
-const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..', '..');
+// fileURLToPath decodes the URL, so paths with spaces or accents work.
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DRY_RUN = process.argv.includes('--dry-run') || !process.env.GITHUB_TOKEN;
 const REPO = process.env.GITHUB_REPOSITORY;
 const LABEL = 'vuln-watch';
@@ -291,11 +293,18 @@ async function publish(findings) {
     return { opened, reopened, updated };
 }
 
-async function notifySlack(opened, reopened) {
+async function notifySlack({ opened, reopened, updated }) {
     const hook = process.env.SLACK_WEBHOOK_URL;
-    if (!hook || (!opened.length && !reopened.length)) return;
-    const line = x => `• ${title(x.f).replace('[vuln-watch] ', '')} — ${x.url}`;
-    const text = [`*ARGUS vulnerability watch*: ${opened.length} new, ${reopened.length} reopened`, ...opened.map(line), ...reopened.map(line)].join('\n');
+    if (!hook || (!opened.length && !reopened.length && !updated.length)) return;
+    const section = (label, list) => list.length
+        ? [`_${label}_`, ...list.map(x => `• ${title(x.f).replace('[vuln-watch] ', '')} — ${x.url}`)]
+        : [];
+    const text = [
+        `*ARGUS vulnerability watch*: ${opened.length} new, ${reopened.length} reopened, ${updated.length} with new advisories`,
+        ...section('New', opened),
+        ...section('Reopened (still in a lockfile)', reopened),
+        ...section('New advisories on open issues', updated),
+    ].join('\n');
     const res = await fetch(hook, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) });
     if (!res.ok) console.warn(`Slack notification failed: ${res.status}`);
 }
@@ -328,7 +337,7 @@ if (DRY_RUN) {
     if (process.argv.includes('--show-bodies')) for (const f of findings) console.log(`\n----- ${title(f)}\n${body(f)}`);
 } else {
     if (!REPO) throw new Error('GITHUB_REPOSITORY is not set');
-    const { opened, reopened, updated } = await publish(findings);
-    console.log(`\nOpened ${opened.length} issue(s), reopened ${reopened.length}, updated ${updated.length}.`);
-    await notifySlack([...opened, ...updated], reopened);
+    const result = await publish(findings);
+    console.log(`\nOpened ${result.opened.length} issue(s), reopened ${result.reopened.length}, updated ${result.updated.length}.`);
+    await notifySlack(result);
 }
