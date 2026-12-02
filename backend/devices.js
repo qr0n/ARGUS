@@ -11,6 +11,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { createRateLimiter } from './security/rateLimit.js';
 
 export const DEVICE_COOKIE = 'argus.device';
 const DEVICE_COOKIE_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
@@ -78,7 +79,9 @@ export function createDeviceRegistry(file) {
     }
 
     const pending = new Map();   // code -> { name, createdBy, expiresAt }
-    const attempts = new Map();  // ip -> { count, resetAt }
+    // Pairing attempts per address. The shared limiter drops expired entries,
+    // so the map can't grow without bound.
+    const pairLimiter = createRateLimiter({ windowMs: PAIR_WINDOW_MS, max: PAIR_ATTEMPTS_PER_WINDOW, name: 'pairing' });
     const sockets = new Map();   // deviceId -> ws (the streamer)
     const viewers = new Map();   // deviceId -> Set<ws>
 
@@ -111,14 +114,7 @@ export function createDeviceRegistry(file) {
 
     /** Returns true if this IP may attempt another pairing right now. */
     function allowAttempt(ip) {
-        const now = Date.now();
-        const a = attempts.get(ip);
-        if (!a || a.resetAt <= now) {
-            attempts.set(ip, { count: 1, resetAt: now + PAIR_WINDOW_MS });
-            return true;
-        }
-        a.count += 1;
-        return a.count <= PAIR_ATTEMPTS_PER_WINDOW;
+        return pairLimiter.allow(ip);
     }
 
     /** Redeem a pairing code. Returns { device, token } or null. */
