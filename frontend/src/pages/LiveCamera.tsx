@@ -235,16 +235,42 @@ export function LiveCamera() {
                 }
             };
 
-            ws.onclose = () => {
-                if (!isMounted) return;
-                wsRef.current = null;
-                closePc();
-                // Auto-reconnect WebSocket with exponential backoff
+            let opened = false;
+            ws.onopen = () => { opened = true; reconnectDelay = 1500; };
+
+            const retryLater = () => {
                 setStatusText(`CONNECTION LOST — retrying in ${Math.round(reconnectDelay / 1000)}s...`);
                 reconnectTimer = setTimeout(() => {
                     reconnectDelay = Math.min(reconnectDelay * 2, 15000);
                     connect();
                 }, reconnectDelay);
+            };
+
+            ws.onclose = (event) => {
+                if (!isMounted) return;
+                wsRef.current = null;
+                closePc();
+                // 4401: the server ended this view (signed out, session expired or
+                // access removed). Don't retry: reload so the sign-in gate shows why.
+                if (event.code === 4401) {
+                    setStatusText('ACCESS ENDED');
+                    window.location.reload();
+                    return;
+                }
+                // Refused before opening: the browser hides why. If the session has
+                // ended, reload to the sign-in screen; otherwise (server restarting,
+                // network) keep retrying with backoff.
+                if (!opened) {
+                    fetch('/auth/me')
+                        .then(res => {
+                            if (!isMounted) return;
+                            if (res.status === 401) window.location.reload();
+                            else retryLater();
+                        })
+                        .catch(() => { if (isMounted) retryLater(); });
+                    return;
+                }
+                retryLater();
             };
 
             ws.onerror = () => {
