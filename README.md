@@ -8,7 +8,7 @@ features, usage, and architecture.
 
 ## Running locally (development)
 
-Requires Node.js 22.9 or newer. Everything requires sign-in; there is no anonymous access.
+Requires Node.js 24 or newer. Everything requires sign-in; there is no anonymous access.
 
 ```bash
 # Backend (first time)

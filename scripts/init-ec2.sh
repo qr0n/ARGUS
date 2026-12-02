@@ -24,12 +24,13 @@ echo "📦 Installing system dependencies (nginx, redis, curl, rsync, openssl)..
 sudo apt-get update -y
 sudo apt-get install -y nginx redis-server curl rsync openssl ca-certificates
 
-# 2. Node.js 22 (the backend needs 22.9 or newer)
-echo "🟢 Installing Node.js 22.x..."
-curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+# 2. Node.js 24, the same major version as development and CI. Re-running this
+#    script also upgrades an older install (and picks up Node security releases).
+echo "🟢 Installing Node.js 24.x..."
+curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
 sudo apt-get install -y nodejs
-node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>22||(a===22&&b>=9)?0:1)' \
-    || { echo "❌ Node.js $(node -v) is too old; need 22.9 or newer." >&2; exit 1; }
+node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' \
+    || { echo "❌ Node.js $(node -v) is too old; need 24 or newer." >&2; exit 1; }
 
 # 3. PM2, started on boot as this user
 echo "🛠 Installing PM2..."

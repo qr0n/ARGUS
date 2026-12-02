@@ -84,8 +84,8 @@ export NVM_DIR="$HOME/.nvm"
 
 cd "$REMOTE_DIR/backend"
 
-node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>22||(a===22&&b>=9)?0:1)' \
-    || fail "Node.js $(node -v) is too old; the backend needs 22.9 or newer."
+node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)' \
+    || fail "Node.js $(node -v) is too old; the backend needs 24 or newer. Re-run scripts/init-ec2.sh on the server to upgrade."
 [ -f .env ] || fail "$REMOTE_DIR/backend/.env is missing. Create it on the server from .env.example."
 [ -f cert.pem ] && [ -f key.pem ] || fail "Backend TLS certificate missing. Run 'npm run setup' in $REMOTE_DIR/backend."
 command -v pm2 >/dev/null || fail "PM2 is not installed. Run scripts/init-ec2.sh on the server first."
