@@ -14,26 +14,36 @@ import { securityHeaders } from './security/headers.js';
 import { clientAddress } from './security/rateLimit.js';
 import { stripImageMetadata } from './storage/stripMetadata.js';
 
-// Get local IPv4 address for logging
-function getLocalIp() {
-    const interfaces = os.networkInterfaces();
-    for (const name of Object.keys(interfaces)) {
-        for (const iface of interfaces[name]) {
+// Adapters a phone on the same Wi-Fi can't reach (WSL/Hyper-V, Docker, VMs, VPNs).
+const VIRTUAL_ADAPTER = /vethernet|wsl|hyper-v|docker|^br-|^veth|vbox|virtualbox|vmware|vmnet|utun|^tun|^tap|tailscale|zerotier/i;
+
+// This machine's network IPv4 addresses, physical adapters first.
+function lanAddresses() {
+    const found = [];
+    for (const [name, list] of Object.entries(os.networkInterfaces())) {
+        for (const iface of list || []) {
             if (iface.family === 'IPv4' && !iface.internal) {
-                return iface.address;
+                found.push({ name, address: iface.address, virtual: VIRTUAL_ADAPTER.test(name) });
             }
         }
     }
-    return '127.0.0.1';
+    return found.sort((a, b) => a.virtual - b.virtual);
 }
 
 const PORT = 3000;
 // 0.0.0.0 lets a phone on the same Wi-Fi connect. Set ARGUS_BIND_HOST=127.0.0.1
 // to keep the server reachable from this machine only.
 const BIND_HOST = process.env.ARGUS_BIND_HOST || '0.0.0.0';
-const IP = getLocalIp();
+const LAN = lanAddresses();
+const IP = LAN[0]?.address || '127.0.0.1';
 // Address phones use to reach this server (pairing links, streamer page origin).
 const STREAM_BASE_URL = (process.env.ARGUS_STREAM_URL || `https://${IP}:${PORT}`).replace(/\/+$/, '');
+// Without ARGUS_STREAM_URL, a phone may open the streamer page at any of this
+// machine's addresses, so all of them are allowed origins. They all point at
+// this server, so this lets no other site in.
+const STREAM_ORIGINS = process.env.ARGUS_STREAM_URL
+    ? [STREAM_BASE_URL]
+    : [STREAM_BASE_URL, ...LAN.map(a => `https://${a.address}:${PORT}`)];
 
 // Private data (face photos, activity log). Never served as static files.
 const DATA_DIR = path.resolve(process.env.ARGUS_DATA_DIR || path.join(process.cwd(), 'data'));
@@ -97,7 +107,7 @@ try {
 let auth;
 try {
     // The phone streamer page is opened at the LAN address, so allow that origin too.
-    auth = await createAuth({ port: PORT, extraOrigins: [STREAM_BASE_URL], onSecurityEvent });
+    auth = await createAuth({ port: PORT, extraOrigins: STREAM_ORIGINS, onSecurityEvent });
 } catch (e) {
     console.error(`❌ Auth configuration error: ${e.message}`);
     process.exit(1);
@@ -353,6 +363,11 @@ app.patch('/api/logs/:id/status', requireRole('operator'), async (req, res, next
 
 // Don't leak stack traces.
 app.use((err, req, res, next) => {
+    // Errors our own code marked as safe to show, e.g. "device list unreadable".
+    if (err?.publicMessage) {
+        console.error(`Request failed: ${err.message}`);
+        return res.status(err.status || 500).json({ success: false, error: err.publicMessage });
+    }
     if (err && err.code === 'LIMIT_FILE_SIZE') {
         return res.status(413).json({ success: false, error: 'File too large (max 10MB)' });
     }
@@ -382,4 +397,9 @@ server.listen(PORT, BIND_HOST, () => {
       If WebSockets fail to connect, ensure you have clicked "Advanced" -> "Proceed"
       on BOTH laptop and phone to bypass the Chrome/Safari certificate warnings.
     `);
+    if (!process.env.ARGUS_STREAM_URL && LAN.length > 1) {
+        console.warn(`⚠️  This machine has several network addresses; pairing links use ${IP} (${LAN[0].name}).\n` +
+            `   Others: ${LAN.slice(1).map(a => `${a.address} (${a.name})`).join(', ')}\n` +
+            '   If phones can\'t reach the pairing link, set ARGUS_STREAM_URL to the Wi-Fi address in backend/.env.');
+    }
 });
