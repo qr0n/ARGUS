@@ -10,6 +10,10 @@
 
 import * as client from 'openid-client';
 
+export function isLoopbackHost(hostname) {
+    return hostname === 'localhost' || hostname === '[::1]' || hostname === '::1' || /^127\./.test(hostname);
+}
+
 function required(name) {
     const v = process.env[name];
     if (!v) throw new Error(`Missing required environment variable ${name}`);
@@ -21,10 +25,17 @@ const DEFINITIONS = {
         if (process.env.NODE_ENV === 'production') {
             throw new Error('The "dev" auth provider accepts any username and must never run in production.');
         }
+        const issuer = process.env.ARGUS_DEV_IDP_ISSUER || 'http://localhost:4000';
+        // The dev login server lets anyone sign in as any user (including admins).
+        // Reaching it from other machines would hand out every role, so only a
+        // loopback issuer is accepted.
+        if (!isLoopbackHost(new URL(issuer).hostname)) {
+            throw new Error(`ARGUS_DEV_IDP_ISSUER (${issuer}) must be a localhost address. The dev login accepts any username, so it must never be reachable from other machines. Use google or entra for access from the network.`);
+        }
         return {
             id: 'dev',
             label: 'Development sign-in',
-            issuer: process.env.ARGUS_DEV_IDP_ISSUER || 'http://localhost:4000',
+            issuer,
             clientId: process.env.ARGUS_DEV_IDP_CLIENT_ID || 'argus-local',
             clientSecret: process.env.ARGUS_DEV_IDP_CLIENT_SECRET || 'argus-local-dev-secret',
             // The dev IdP runs over plain HTTP on localhost only.

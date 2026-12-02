@@ -9,7 +9,7 @@
 import path from 'path';
 import session from 'express-session';
 import * as client from 'openid-client';
-import { loadProviders } from './providers.js';
+import { loadProviders, isLoopbackHost } from './providers.js';
 import { createRoleStore, roleAtLeast } from './roles.js';
 import { createRateLimiter } from '../security/rateLimit.js';
 
@@ -62,6 +62,10 @@ export async function createAuth({ port, extraOrigins = [], onSecurityEvent = ()
     );
 
     const providers = await loadProviders();
+    if (providers.has('dev') && !isLoopbackHost(new URL(publicUrl).hostname)) {
+        console.warn(`⚠️  ARGUS_PUBLIC_URL is ${publicUrl}, but the "dev" sign-in only works in a browser on this machine ` +
+            '(its login server listens on localhost only, by design). Use google or entra for sign-in from other machines.');
+    }
     const roles = createRoleStore(
         path.resolve(process.env.ARGUS_ROLES_FILE || path.join(process.cwd(), 'config', 'roles.json'))
     );

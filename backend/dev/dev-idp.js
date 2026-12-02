@@ -19,7 +19,12 @@ if (process.env.NODE_ENV === 'production') {
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.ARGUS_DEV_IDP_PORT || 4000);
 const ISSUER = process.env.ARGUS_DEV_IDP_ISSUER || `http://localhost:${PORT}`;
-const CLIENT_ID = process.env.ARGUS_DEV_IDP_CLIENT_ID || 'argus-local';
+const issuerHost = new URL(ISSUER).hostname;
+if (!(issuerHost === 'localhost' || issuerHost === '[::1]' || /^127\./.test(issuerHost))) {
+    console.error(`❌ ARGUS_DEV_IDP_ISSUER (${ISSUER}) must be a localhost address: this server accepts any username and must never be reachable from other machines.`);
+    process.exit(1);
+}
+const CLIENT_ID =process.env.ARGUS_DEV_IDP_CLIENT_ID || 'argus-local';
 const CLIENT_SECRET = process.env.ARGUS_DEV_IDP_CLIENT_SECRET || 'argus-local-dev-secret';
 const PUBLIC_URL = process.env.ARGUS_PUBLIC_URL || 'http://localhost:5173';
 
