@@ -59,6 +59,8 @@ export function CaseProfiles() {
     }
   }, []);
 
+  // Load the profiles when the page opens: the usual data-loading effect.
+  // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { fetchProfiles(); }, [fetchProfiles]);
 
   const handlePhotoChange = (file: File) => {

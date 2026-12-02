@@ -3,10 +3,14 @@ import { Camera, RefreshCw } from 'lucide-react';
 import './LiveCamera.css';
 import { DevicePanel } from '../components/DevicePanel';
 
+// Browsers only allow camera access (and so face detection) on HTTPS or localhost.
+const cameraAllowed = window.location.protocol === 'https:' || window.location.hostname === 'localhost';
+const INSECURE_TEXT = 'HTTPS OR LOCALHOST REQUIRED FOR CAMERA';
+
 export function LiveCamera() {
     const [isLive, setIsLive] = useState(false);
     const [feedMode, setFeedMode] = useState<'phone' | 'device'>('phone');
-    const [statusText, setStatusText] = useState('OFFLINE');
+    const [statusText, setStatusText] = useState(() => cameraAllowed ? 'OFFLINE' : INSECURE_TEXT);
     const [matches, setMatches] = useState<{name: string, conf: number}[]>([]);
     const [modelsLoaded, setModelsLoaded] = useState(false);
     const [deviceCamError, setDeviceCamError] = useState<string | null>(null);
@@ -26,6 +30,10 @@ export function LiveCamera() {
     const DETECT_INTERVAL_MS = 125; // ~8fps inference
     // Debounce matches updates to avoid flooding React re-renders
     const pendingMatchesRef = useRef<{name: string, conf: number}[]>([]);
+    // Current isLive for code that runs later (model loading finishes after a
+    // few seconds, by which time the user may have gone live).
+    const isLiveRef = useRef(isLive);
+    useEffect(() => { isLiveRef.current = isLive; }, [isLive]);
 
     // Load FaceAPI Models
     useEffect(() => {
@@ -85,7 +93,7 @@ export function LiveCamera() {
                 }
                 if (isMounted) {
                     setModelsLoaded(true);
-                    setStatusText(isLive ? 'WAITING FOR STREAM' : 'OFFLINE');
+                    setStatusText(isLiveRef.current ? 'WAITING FOR STREAM' : 'OFFLINE');
                 }
             } catch (e) {
                 console.error('AI Loading Error:', e);
@@ -93,11 +101,8 @@ export function LiveCamera() {
             }
         };
 
-        if (window.location.protocol === 'https:' || window.location.hostname === 'localhost') {
-           initFaceApi();
-        } else {
-           setStatusText('HTTPS OR LOCALHOST REQUIRED FOR CAMERA');
-        }
+        // Otherwise the status text already explains why nothing loads.
+        if (cameraAllowed) initFaceApi();
         
         return () => { isMounted = false; };
     }, []);
@@ -117,7 +122,10 @@ export function LiveCamera() {
                 if (stream) stream.getTracks().forEach(t => t.stop());
                 videoRef.current.srcObject = null;
             }
-            setStatusText(!modelsLoaded ? 'LOADING AI MODELS...' : (isLive && feedMode === 'phone' && !cameraId) ? 'NO PHONE SELECTED' : 'OFFLINE');
+            // Reset the status when the phone feed stops or isn't selected. It
+            // depends on props and on cleanup above, so it's set here, not derived.
+            // eslint-disable-next-line react-hooks/set-state-in-effect
+            setStatusText(!cameraAllowed ? INSECURE_TEXT : !modelsLoaded ? 'LOADING AI MODELS...' : (isLive && feedMode === 'phone' && !cameraId) ? 'NO PHONE SELECTED' : 'OFFLINE');
             setMatches([]);
             return;
         }
@@ -291,6 +299,8 @@ export function LiveCamera() {
         if (!isLive || feedMode !== 'device') {
             // Clean up device stream if switching away
             if (videoRef.current) videoRef.current.srcObject = null;
+            // Clear a stale camera error when leaving device mode.
+            // eslint-disable-next-line react-hooks/set-state-in-effect
             if (feedMode !== 'device') setDeviceCamError(null);
             return;
         }
@@ -322,10 +332,12 @@ export function LiveCamera() {
         };
         startDeviceCam();
 
+        // The <video> element is the same for the page's lifetime; capture it for cleanup.
+        const video = videoRef.current;
         return () => {
             isMounted = false;
             if (stream) stream.getTracks().forEach(t => t.stop());
-            if (videoRef.current) videoRef.current.srcObject = null;
+            if (video) video.srcObject = null;
             setMatches([]);
         };
     }, [isLive, feedMode]);
@@ -333,6 +345,8 @@ export function LiveCamera() {
 
     // Detection Loop — fixed version
     const detectLoop = () => {
+        // Runs from requestAnimationFrame, never during render.
+        // eslint-disable-next-line react-hooks/purity
         const now = performance.now();
 
         // Throttle: only run inference at ~8fps to avoid overloading
@@ -465,7 +479,10 @@ export function LiveCamera() {
         return () => {
             if (requestRef.current) cancelAnimationFrame(requestRef.current);
         };
-
+    // Start the loop once. detectLoop only reads refs (and calls a state setter),
+    // so the first render's copy stays correct; restarting it each render would
+    // stack up animation-frame loops.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
 

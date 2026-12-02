@@ -40,6 +40,8 @@ export function DevicePanel({ selectedId, onSelect }: { selectedId: string | nul
     }, [selectedId, onSelect]);
 
     useEffect(() => {
+        // Load now, then poll: the usual data-loading effect.
+        // eslint-disable-next-line react-hooks/set-state-in-effect
         refresh();
         const t = setInterval(refresh, POLL_MS);
         return () => clearInterval(t);
