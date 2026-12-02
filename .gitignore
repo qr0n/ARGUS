@@ -19,3 +19,6 @@ backend/config/roles.json
 
 # Private runtime data: face photos and activity log (see backend/storage/)
 backend/data/
+
+# Pentest reports: contain live session cookies and lab details, never commit
+/report.md
