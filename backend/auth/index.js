@@ -20,6 +20,20 @@ const SESSION_MAX_AGE_MS = 8 * 60 * 60 * 1000; // absolute lifetime: one working
 const IDLE_TIMEOUT_MS = 30 * 60 * 1000;        // signed out after 30 minutes without mouse, keyboard or touch input
 const LOGIN_PENDING_MAX_AGE_MS = 10 * 60 * 1000;
 
+// Local testing only: shorten a session limit (in minutes) to try the sign-out
+// warnings without waiting. Refused in production, where the limits are fixed.
+function devLimitMs(name, defaultMs) {
+    const value = process.env[name];
+    if (!value) return defaultMs;
+    if (process.env.NODE_ENV === 'production') {
+        throw new Error(`${name} is for local testing only and must not be set in production.`);
+    }
+    const minutes = Number(value);
+    if (!Number.isFinite(minutes) || minutes <= 0) throw new Error(`${name} must be a positive number of minutes.`);
+    console.warn(`⚠️  ${name}=${minutes}: session limit shortened for local testing.`);
+    return minutes * 60 * 1000;
+}
+
 function normalizeOrigin(value) {
     try {
         const u = new URL(value);
@@ -40,7 +54,7 @@ function safeReturnTo(value) {
 // Sessions live in Redis when ARGUS_REDIS_URL is set, so they survive restarts
 // and deploys. Production requires it. Local development falls back to memory
 // (everyone is signed out when the server restarts).
-async function createSessionStore() {
+async function createSessionStore(sessionMaxAgeMs) {
     const url = process.env.ARGUS_REDIS_URL;
     if (!url) {
         if (process.env.NODE_ENV === 'production') {
@@ -74,7 +88,7 @@ async function createSessionStore() {
         // Expire the key when the session's 8-hour limit is reached (not 8 hours
         // after the latest request). Sessions still signing in get 10 minutes.
         ttl: sess => Math.ceil((sess.signedInAt
-            ? sess.signedInAt + SESSION_MAX_AGE_MS - Date.now()
+            ? sess.signedInAt + sessionMaxAgeMs - Date.now()
             : LOGIN_PENDING_MAX_AGE_MS) / 1000),
     });
 }
@@ -98,6 +112,8 @@ export async function createAuth({ port, extraOrigins = [], onSecurityEvent = ()
         throw new Error('ARGUS_PUBLIC_URL must be set to the URL users open the dashboard at, e.g. http://localhost:5173');
     }
     const redirectUri = new URL('/auth/callback', publicUrl).toString();
+    const sessionMaxAgeMs = devLimitMs('ARGUS_DEV_SESSION_MAX_AGE_MINUTES', SESSION_MAX_AGE_MS);
+    const idleTimeoutMs = devLimitMs('ARGUS_DEV_IDLE_TIMEOUT_MINUTES', IDLE_TIMEOUT_MS);
 
     const allowedOrigins = new Set(
         [publicUrl, `https://localhost:${port}`, ...extraOrigins, ...(process.env.ARGUS_ALLOWED_ORIGINS || '').split(',')]
@@ -114,7 +130,7 @@ export async function createAuth({ port, extraOrigins = [], onSecurityEvent = ()
         path.resolve(process.env.ARGUS_ROLES_FILE || path.join(process.cwd(), 'config', 'roles.json'))
     );
 
-    const store = await createSessionStore();
+    const store = await createSessionStore(sessionMaxAgeMs);
     const sessionMiddleware = session({
         name: SESSION_COOKIE,
         secret: sessionSecret,
@@ -126,7 +142,7 @@ export async function createAuth({ port, extraOrigins = [], onSecurityEvent = ()
             httpOnly: true,
             secure: true,
             sameSite: 'lax',
-            maxAge: SESSION_MAX_AGE_MS,
+            maxAge: sessionMaxAgeMs,
             path: '/',
         },
     });
@@ -173,16 +189,16 @@ export async function createAuth({ port, extraOrigins = [], onSecurityEvent = ()
     function endReason(sess) {
         if (!sess?.user) return null;
         const now = Date.now();
-        if (!sess.signedInAt || now - sess.signedInAt > SESSION_MAX_AGE_MS) return 'max-age';
-        if (!sess.lastSeenAt || now - sess.lastSeenAt > IDLE_TIMEOUT_MS) return 'idle';
+        if (!sess.signedInAt || now - sess.signedInAt > sessionMaxAgeMs) return 'max-age';
+        if (!sess.lastSeenAt || now - sess.lastSeenAt > idleTimeoutMs) return 'idle';
         return null;
     }
 
     function remainingTimes(sess) {
         const now = Date.now();
         return {
-            idleRemainingMs: Math.max(0, sess.lastSeenAt + IDLE_TIMEOUT_MS - now),
-            sessionRemainingMs: Math.max(0, sess.signedInAt + SESSION_MAX_AGE_MS - now),
+            idleRemainingMs: Math.max(0, sess.lastSeenAt + idleTimeoutMs - now),
+            sessionRemainingMs: Math.max(0, sess.signedInAt + sessionMaxAgeMs - now),
         };
     }
 
