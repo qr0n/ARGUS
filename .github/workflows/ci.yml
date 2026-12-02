@@ -1,0 +1,58 @@
+# ARGUS checks on every pull request and every push to main:
+# frontend lint, type-check and build; backend syntax check; shell script syntax.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      # Actions pinned to full commit SHAs (tags can be moved; SHAs cannot).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Type-check and build
+        run: npm run build
+
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci
+      - name: Syntax-check backend and tooling
+        run: |
+          find backend security -name '*.js' -o -name '*.mjs' \
+            | grep -vE '/(node_modules|public)/' \
+            | while read -r f; do node --check "$f" || exit 1; done
+      - name: Syntax-check shell scripts
+        run: for f in scripts/*.sh; do bash -n "$f" || exit 1; done
