@@ -1,2 +1,5 @@
 # Vendored third-party files must stay byte-for-byte identical to the published package.
 **/vendor/** binary
+
+# Shell scripts run on Linux and in Git Bash: always LF, or bash fails on .
+*.sh text eol=lf
