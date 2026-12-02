@@ -2,12 +2,6 @@ import { useState, useRef, useEffect } from 'react';
 import { UploadCloud, FileSearch, Activity, CheckCircle2, ChevronRight, UserCircle, Loader2 } from 'lucide-react';
 import './AIAging.css';
 
-declare global {
-  interface Window {
-    faceapi: any;
-  }
-}
-
 export function AIAging() {
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
   const [isSimulating, setIsSimulating] = useState(false);
@@ -16,7 +10,7 @@ export function AIAging() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [matcherReady, setMatcherReady] = useState(false);
-  const [faceMatcher, setFaceMatcher] = useState<any>(null);
+  const [faceMatcher, setFaceMatcher] = useState<FaceApiMatcher | null>(null);
   const [matchResult, setMatchResult] = useState<{name: string, conf: number, src: string} | null>(null);
   const [labelToImageMap, setLabelToImageMap] = useState<Record<string, string>>({});
 
@@ -43,7 +37,7 @@ export function AIAging() {
               const img = await faceapi.fetchImage(`/dataset/${filename}`);
               const det = await faceapi.detectSingleFace(img).withFaceLandmarks().withFaceDescriptor();
               if (det) {
-                let label = filename.split('.')[0].replace(/_[0-9]+$/, '').replace(/[_|-]/g, ' ');
+                const label = filename.split('.')[0].replace(/_[0-9]+$/, '').replace(/[_|-]/g, ' ');
                 return { label, descriptor: det.descriptor, filename };
               }
             } catch { /* skip bad image */ }
@@ -52,7 +46,7 @@ export function AIAging() {
         );
 
         // Group by label and build filename mapping
-        const grouped: Record<string, any[]> = {};
+        const grouped: Record<string, Float32Array[]> = {};
         const mapping: Record<string, string> = {};
         for (const d of descriptorsData) {
           if (!d) continue;

@@ -3,12 +3,6 @@ import { Camera, RefreshCw } from 'lucide-react';
 import './LiveCamera.css';
 import { DevicePanel } from '../components/DevicePanel';
 
-declare global {
-  interface Window {
-    faceapi: any;
-  }
-}
-
 export function LiveCamera() {
     const [isLive, setIsLive] = useState(false);
     const [feedMode, setFeedMode] = useState<'phone' | 'device'>('phone');
@@ -23,7 +17,7 @@ export function LiveCamera() {
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const wsRef = useRef<WebSocket | null>(null);
     const pcRef = useRef<RTCPeerConnection | null>(null);
-    const faceMatcherRef = useRef<any>(null);
+    const faceMatcherRef = useRef<FaceApiMatcher | null>(null);
     const requestRef = useRef<number>(0);
     // Frame-lock: prevents async detections from stacking up
     const detectingRef = useRef<boolean>(false);
@@ -65,7 +59,7 @@ export function LiveCamera() {
                             const img = await faceapi.fetchImage(`${datasetUrl}/${filename}`);
                             const detections = await faceapi.detectSingleFace(img).withFaceLandmarks().withFaceDescriptor();
                             if (detections) {
-                                let label = filename.split('.')[0].replace(/_[0-9]+$/, '').replace(/[_|-]/g, ' ').toUpperCase();
+                                const label = filename.split('.')[0].replace(/_[0-9]+$/, '').replace(/[_|-]/g, ' ').toUpperCase();
                                 return { label, descriptor: detections.descriptor };
                             }
                         } catch (err) {
@@ -75,7 +69,7 @@ export function LiveCamera() {
                     })
                 );
 
-                const groupedDescriptors = descriptorsData.filter(d => d !== null).reduce((acc: any, curr: any) => {
+                const groupedDescriptors = descriptorsData.filter(d => d !== null).reduce<Record<string, Float32Array[]>>((acc, curr) => {
                     if (!acc[curr.label]) acc[curr.label] = [];
                     acc[curr.label].push(curr.descriptor);
                     return acc;
@@ -319,9 +313,9 @@ export function LiveCamera() {
                     videoRef.current.play().catch(console.error);
                 }
                 if (isMounted) setStatusText('LIVE VIEW');
-            } catch (err: any) {
+            } catch (err) {
                 if (!isMounted) return;
-                const msg = err?.message || 'Camera access denied';
+                const msg = (err instanceof Error && err.message) || 'Camera access denied';
                 setDeviceCamError(msg);
                 setStatusText('DEVICE CAM ERROR');
             }
@@ -380,7 +374,7 @@ export function LiveCamera() {
         faceapi.detectAllFaces(video)
             .withFaceLandmarks()
             .withFaceDescriptors()
-            .then((detections: any[]) => {
+            .then((detections) => {
                 const ctx = canvas.getContext('2d');
                 if (!ctx) return;
 
@@ -413,7 +407,7 @@ export function LiveCamera() {
 
                 const activeMatches: {name: string, conf: number}[] = [];
 
-                detections.forEach((detection: any) => {
+                detections.forEach((detection) => {
                     let boxColor = '#555963';
                     let labelText = 'UNKNOWN';
 
@@ -458,7 +452,7 @@ export function LiveCamera() {
                     setMatches(activeMatches);
                 }
             })
-            .catch((e: any) => console.error('Face detection loop error:', e))
+            .catch((e: unknown) => console.error('Face detection loop error:', e))
             .finally(() => {
                 detectingRef.current = false;
             });

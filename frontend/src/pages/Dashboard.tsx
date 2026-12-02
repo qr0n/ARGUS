@@ -15,7 +15,7 @@ export function Dashboard() {
         fetch('/api/logs')
             .then(res => res.json())
             .then(data => {
-                const alertsOnly = data.filter((l: any) => (l.severity === 'warning' || l.severity === 'high') && (!l.status || l.status === 'unreviewed'));
+                const alertsOnly = data.filter((l: { severity?: string; status?: string }) => (l.severity === 'warning' || l.severity === 'high') && (!l.status || l.status === 'unreviewed'));
                 setAlertsCount(alertsOnly.length);
                 setRecentLogs(alertsOnly.slice(0, 3));
             })

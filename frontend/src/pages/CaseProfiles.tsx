@@ -88,8 +88,8 @@ export function CaseProfiles() {
       setPhotoFile(null);
       setPhotoPreview(null);
       fetchProfiles();
-    } catch (e: any) {
-      setUploadError(e.message);
+    } catch (e) {
+      setUploadError(e instanceof Error ? e.message : 'Upload failed');
     } finally {
       setUploading(false);
     }

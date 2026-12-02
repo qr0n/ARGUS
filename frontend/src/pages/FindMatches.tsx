@@ -2,12 +2,6 @@ import { useState, useRef, useEffect } from 'react';
 import { UploadCloud, FileSearch, CheckCircle2, ChevronRight, Activity, Search, Loader2 } from 'lucide-react';
 import './FindMatches.css';
 
-declare global {
-  interface Window {
-    faceapi: any;
-  }
-}
-
 export function FindMatches() {
     const [selectedImage, setSelectedImage] = useState<string | null>(null);
     const [isScanning, setIsScanning] = useState(false);
@@ -15,7 +9,7 @@ export function FindMatches() {
     const [matchResults, setMatchResults] = useState<{name: string, conf: number}[]>([]);
     
     const [matcherReady, setMatcherReady] = useState(false);
-    const [faceMatcher, setFaceMatcher] = useState<any>(null);
+    const [faceMatcher, setFaceMatcher] = useState<FaceApiMatcher | null>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     useEffect(() => {
@@ -41,7 +35,7 @@ export function FindMatches() {
                             const img = await faceapi.fetchImage(`/dataset/${filename}`);
                             const det = await faceapi.detectSingleFace(img).withFaceLandmarks().withFaceDescriptor();
                             if (det) {
-                                let label = filename.split('.')[0].replace(/_[0-9]+$/, '').replace(/[_|-]/g, ' ');
+                                const label = filename.split('.')[0].replace(/_[0-9]+$/, '').replace(/[_|-]/g, ' ');
                                 return { label, descriptor: det.descriptor };
                             }
                         } catch { /* skip bad image */ }
@@ -50,7 +44,7 @@ export function FindMatches() {
                 );
 
                 // Group descriptors by label
-                const grouped: Record<string, any[]> = {};
+                const grouped: Record<string, Float32Array[]> = {};
                 for (const d of descriptorsData) {
                     if (!d) continue;
                     const key = d.label.toUpperCase();
@@ -116,7 +110,7 @@ export function FindMatches() {
             const detections = await faceapi.detectAllFaces(img).withFaceLandmarks().withFaceDescriptors();
             
             setTimeout(() => {
-                let currentResults = [];
+                const currentResults = [];
                 let hasKnownMatch = false;
 
                 if (detections && faceMatcher) {
