@@ -56,11 +56,25 @@ export function createDeviceRegistry(file) {
         }
     }
 
-    function save() {
-        if (devices === null) throw new Error('Device registry is unreadable; refusing to overwrite it');
+    function save(list = devices) {
+        if (list === null) throw new Error('Device registry is unreadable; refusing to overwrite it');
         const tmp = `${file}.${process.pid}.tmp`;
-        fs.writeFileSync(tmp, JSON.stringify(devices, null, 2), { mode: 0o600 });
-        fs.renameSync(tmp, file);
+        try {
+            fs.writeFileSync(tmp, JSON.stringify(list, null, 2), { mode: 0o600 });
+            fs.renameSync(tmp, file);
+        } catch (e) {
+            fs.rmSync(tmp, { force: true }); // don't leave a copy of the token hashes behind
+            throw e;
+        }
+    }
+
+    // Pairing needs a readable registry. The message is shown to the person pairing.
+    function requireRegistry() {
+        if (devices !== null) return;
+        throw Object.assign(new Error('Device registry is unreadable'), {
+            status: 503,
+            publicMessage: 'Phones can\'t be paired right now: the server can\'t read its device list. Ask an administrator to check devices.json.',
+        });
     }
 
     const pending = new Map();   // code -> { name, createdBy, expiresAt }
@@ -84,6 +98,7 @@ export function createDeviceRegistry(file) {
     }
 
     function createPairing(name, createdBy) {
+        requireRegistry();
         const cleanName = String(name || '').trim().slice(0, 60) || 'Phone camera';
         const now = Date.now();
         for (const [c, p] of pending) if (p.expiresAt <= now) pending.delete(c);
@@ -111,8 +126,12 @@ export function createDeviceRegistry(file) {
         const normalized = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
         const p = pending.get(normalized);
         if (!p) return null;
-        pending.delete(normalized); // single use, even if it turns out expired
-        if (p.expiresAt <= Date.now()) return null;
+        if (p.expiresAt <= Date.now()) {
+            pending.delete(normalized);
+            return null;
+        }
+        // Checked before the code is used up, so it still works once fixed.
+        requireRegistry();
 
         const id = crypto.randomUUID();
         const secret = crypto.randomBytes(32).toString('base64url');
@@ -125,8 +144,10 @@ export function createDeviceRegistry(file) {
             lastSeenAt: null,
             revokedAt: null,
         };
+        // Write first: if saving fails, nothing changes and the code can be retried.
+        save([...devices, device]);
         devices.push(device);
-        save();
+        pending.delete(normalized); // single use
         return { device, token: `${id}.${secret}` };
     }
 
