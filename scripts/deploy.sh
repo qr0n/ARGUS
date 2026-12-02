@@ -1,72 +1,115 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
 # ==========================================
 # ARGUS Deployment Script
 # ==========================================
-# Make sure to run this script from the repository root
+# Builds the frontend here and ships it plus the backend to the EC2 server.
+# Run from the repository root.
+#
+# - Deploys only what is committed to git. Secrets and private data on this
+#   machine (.env, TLS keys, roles.json, face photos, logs) are never copied;
+#   the server keeps its own.
+# - Refuses to connect unless the server's SSH host key is already known, so a
+#   spoofed server can't receive the code or the deploy session.
+# - Starts the backend in production mode with the server's backend/.env, and
+#   fails the deploy if it doesn't come up.
+#
+# Settings can be overridden with environment variables:
+#   ARGUS_SSH_KEY, ARGUS_EC2_USER, ARGUS_EC2_HOST, ARGUS_REMOTE_DIR
 
-# Configuration
-PEM_KEY="~/.ssh/login-test.pem"
-EC2_USER="ubuntu"
-EC2_HOST="ec2-98-82-120-108.compute-1.amazonaws.com"
-REMOTE_DIR="/home/ubuntu/ARGUS-deploy"
+set -euo pipefail
 
-# Optional: Ensure absolute paths work correctly
-eval PEM_KEY=$PEM_KEY
+SSH_KEY="${ARGUS_SSH_KEY:-$HOME/.ssh/login-test.pem}"
+EC2_USER="${ARGUS_EC2_USER:-ubuntu}"
+EC2_HOST="${ARGUS_EC2_HOST:-ec2-98-82-120-108.compute-1.amazonaws.com}"
+REMOTE_DIR="${ARGUS_REMOTE_DIR:-/home/$EC2_USER/ARGUS-deploy}"
+TARGET="$EC2_USER@$EC2_HOST"
 
-echo "🚀 Starting ARGUS Deployment to $EC2_HOST..."
+SSH_OPTS=(-i "$SSH_KEY" -o StrictHostKeyChecking=yes -o BatchMode=yes)
+RSYNC_RSH="ssh$(printf ' %q' "${SSH_OPTS[@]}")"
 
-# 1. Build frontend locally
+fail() { echo "❌ $*" >&2; exit 1; }
+
+# --- Preflight -----------------------------------------------------------------
+[ -f scripts/deploy.sh ] || fail "Run this script from the repository root."
+[ -f "$SSH_KEY" ] || fail "SSH key not found: $SSH_KEY (set ARGUS_SSH_KEY)."
+
+if ! ssh-keygen -F "$EC2_HOST" >/dev/null 2>&1; then
+    fail "The host key for $EC2_HOST is not in ~/.ssh/known_hosts.
+   Verify it before trusting it: in the AWS console, open the instance >
+   Actions > Monitor and troubleshoot > Get system log, and compare the
+   'BEGIN SSH HOST KEY FINGERPRINTS' block with:
+       ssh-keyscan $EC2_HOST 2>/dev/null | ssh-keygen -lf -
+   If they match, add it:
+       ssh-keyscan $EC2_HOST >> ~/.ssh/known_hosts"
+fi
+
+if [ -n "$(git status --porcelain -- backend frontend)" ]; then
+    fail "backend/ or frontend/ has uncommitted changes. Commit or stash them first:
+   the deploy must match what's in git."
+fi
+
+echo "🚀 Deploying ARGUS $(git rev-parse --short HEAD) to $EC2_HOST..."
+
+# --- 1. Build frontend ---------------------------------------------------------
 echo "📦 Building React frontend..."
-cd frontend
-npm install
-npm run build
-cd ..
+(cd frontend && npm ci && npm run build)
 
-# 2. Transfer files to EC2
-echo "📂 Transferring backend and frontend files to EC2..."
-ssh -i "$PEM_KEY" -o StrictHostKeyChecking=no "$EC2_USER@$EC2_HOST" "mkdir -p $REMOTE_DIR/frontend $REMOTE_DIR/backend"
+# --- 2. Transfer files ---------------------------------------------------------
+echo "📂 Transferring files..."
+ssh "${SSH_OPTS[@]}" "$TARGET" "mkdir -p $(printf %q "$REMOTE_DIR")/frontend/dist $(printf %q "$REMOTE_DIR")/backend"
 
-# Sync frontend build
-echo "Uploading Frontend..."
-rsync -avz -e "ssh -i $PEM_KEY -o StrictHostKeyChecking=no" frontend/dist/ "$EC2_USER@$EC2_HOST:$REMOTE_DIR/frontend/dist/"
+echo "Uploading frontend..."
+rsync -az --delete -e "$RSYNC_RSH" frontend/dist/ "$TARGET:$REMOTE_DIR/frontend/dist/"
 
-# Sync backend (excluding node_modules to save time/bandwidth)
-echo "Uploading Backend..."
-rsync -avz -e "ssh -i $PEM_KEY -o StrictHostKeyChecking=no" --exclude 'node_modules' --exclude 'log.txt' backend/ "$EC2_USER@$EC2_HOST:$REMOTE_DIR/backend/"
+echo "Uploading backend (committed files only)..."
+git ls-files -z -- backend | rsync -az --from0 --files-from=- -e "$RSYNC_RSH" ./ "$TARGET:$REMOTE_DIR/"
 
-# 3. Setup and restart services on EC2
-echo "⚙️ Configuring and restarting server on EC2..."
-ssh -i "$PEM_KEY" -o StrictHostKeyChecking=no "$EC2_USER@$EC2_HOST" << 'REMOTE_SCRIPT'
-  # --- Frontend NGINX Update ---
-  # Assuming NGINX is pointing to /var/www/argus or similar setup from earlier.
-  sudo mkdir -p /var/www/argus
-  sudo cp -r ~/ARGUS-deploy/frontend/dist /var/www/argus/
-  sudo chown -R www-data:www-data /var/www/argus/dist
-  sudo systemctl restart nginx
+# --- 3. Install and restart on the server -------------------------------------
+echo "⚙️  Installing and restarting on the server..."
+ssh "${SSH_OPTS[@]}" "$TARGET" "REMOTE_DIR=$(printf %q "$REMOTE_DIR") bash -s" << 'REMOTE_SCRIPT'
+set -euo pipefail
+fail() { echo "❌ $*" >&2; exit 1; }
 
-  # --- Backend Node.js Update ---
-  # Load NVM
-  export NVM_DIR="$HOME/.nvm"
-  [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
+# --- Frontend (nginx) ---
+sudo mkdir -p /var/www/argus/dist
+sudo rsync -a --delete "$REMOTE_DIR/frontend/dist/" /var/www/argus/dist/
+sudo chown -R www-data:www-data /var/www/argus/dist
+sudo nginx -t
+sudo systemctl reload nginx
 
-  cd ~/ARGUS-deploy/backend
-  
-  # Install PM2 globally if not already installed
-  if ! command -v pm2 &> /dev/null; then
-      echo "Installing PM2 globally..."
-      sudo npm install -g pm2
-  fi
-  
-  # Install backend dependencies
-  echo "Installing backend dependencies..."
-  npm install
-  
-  # Restart the server using PM2
-  echo "Restarting backend via PM2..."
-  pm2 stop argus-server || true
-  pm2 start server.js --name "argus-server"
-  pm2 save
+# --- Backend (Node.js under PM2) ---
+export NVM_DIR="$HOME/.nvm"
+[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh"
+
+cd "$REMOTE_DIR/backend"
+
+node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>22||(a===22&&b>=9)?0:1)' \
+    || fail "Node.js $(node -v) is too old; the backend needs 22.9 or newer."
+[ -f .env ] || fail "$REMOTE_DIR/backend/.env is missing. Create it on the server from .env.example."
+[ -f cert.pem ] && [ -f key.pem ] || fail "Backend TLS certificate missing. Run 'npm run setup' in $REMOTE_DIR/backend."
+command -v pm2 >/dev/null || fail "PM2 is not installed. Run scripts/init-ec2.sh on the server first."
+
+echo "Installing backend dependencies..."
+npm ci --omit=dev
+
+# Recreate the process so the production environment always applies
+# (a plain restart would keep the old environment).
+echo "Restarting backend via PM2..."
+pm2 delete argus-server >/dev/null 2>&1 || true
+NODE_ENV=production pm2 start server.js --name argus-server --node-args="--env-file=.env"
+
+echo "Waiting for the backend to answer..."
+for _ in $(seq 1 15); do
+    if curl -fsk -o /dev/null https://localhost:3000/auth/providers; then
+        pm2 save
+        echo "Backend is up."
+        exit 0
+    fi
+    sleep 1
+done
+pm2 logs argus-server --lines 40 --nostream || true
+fail "The backend did not start. See the log above."
 REMOTE_SCRIPT
 
-echo "✅ Deployment complete! ARGUS is updated and running on AWS."
+echo "✅ Deployment complete! ARGUS $(git rev-parse --short HEAD) is running on $EC2_HOST."
