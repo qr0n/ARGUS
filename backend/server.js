@@ -11,6 +11,7 @@ import { createLogStore } from './storage/logs.js';
 import { migrateLegacyDataset } from './storage/migrate.js';
 import { createDeviceRegistry, attachStreamer, attachViewer, DEVICE_COOKIE } from './devices.js';
 import { securityHeaders } from './security/headers.js';
+import { clientAddress } from './security/rateLimit.js';
 import { stripImageMetadata } from './storage/stripMetadata.js';
 
 // Get local IPv4 address for logging
@@ -187,7 +188,7 @@ app.post('/api/devices/pairing', requireRole('operator'), (req, res) => {
 // the one-time code is the credential, so attempts are rate-limited per address.
 app.post('/api/devices/pair', async (req, res, next) => {
     try {
-        if (!devices.allowAttempt(req.socket.remoteAddress || 'unknown')) {
+        if (!devices.allowAttempt(clientAddress(req))) {
             return res.status(429).json({ success: false, error: 'Too many attempts. Wait a few minutes and try again.' });
         }
         const result = devices.redeem(req.body?.code);

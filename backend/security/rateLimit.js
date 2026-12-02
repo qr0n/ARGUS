@@ -1,11 +1,18 @@
 // Small in-memory, fixed-window rate limiter keyed by client address.
 //
-// The server talks to clients directly (no reverse proxy), so the socket
-// address is used and X-Forwarded-For is deliberately ignored: it can be forged.
-// Behind a proxy in production, configure the proxy to limit as well.
+// The socket address is used, and X-Forwarded-For is ignored: it can be forged.
+// The one exception: a request from this machine's loopback address comes
+// through the local nginx (scripts/init-ec2.sh), which sets X-Real-IP to the
+// real client address and overwrites anything the client sent. Clients on the
+// network connect from non-loopback addresses, so they can't use the header.
+
+const isLoopback = addr => addr === '::1' || /^(::ffff:)?127\./.test(addr || '');
 
 export function clientAddress(req) {
-    return req.socket?.remoteAddress || 'unknown';
+    const addr = req.socket?.remoteAddress;
+    const realIp = req.headers['x-real-ip'];
+    if (isLoopback(addr) && typeof realIp === 'string' && realIp) return realIp;
+    return addr || 'unknown';
 }
 
 export function createRateLimiter({ windowMs, max, name }) {
