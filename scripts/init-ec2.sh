@@ -20,9 +20,9 @@ NGINX_TLS_DIR=/etc/ssl/argus
 echo "🚀 Starting ARGUS EC2 Initialization..."
 
 # 1. System packages
-echo "📦 Installing system dependencies (nginx, curl, rsync, openssl)..."
+echo "📦 Installing system dependencies (nginx, redis, curl, rsync, openssl)..."
 sudo apt-get update -y
-sudo apt-get install -y nginx curl rsync openssl ca-certificates
+sudo apt-get install -y nginx redis-server curl rsync openssl ca-certificates
 
 # 2. Node.js 22 (the backend needs 22.9 or newer)
 echo "🟢 Installing Node.js 22.x..."
@@ -58,7 +58,26 @@ if [ ! -f "$APP_DIR/backend/key.pem" ]; then
 fi
 chmod 600 "$APP_DIR/backend/key.pem"
 
-# 5. nginx: serves the dashboard and forwards API, sign-in, photos and video to
+# 5. Redis: session store, so people stay signed in across restarts and deploys.
+#    Listens on this machine only and requires a password, because sessions
+#    hold who is signed in. The password goes straight into the backend's .env.
+echo "🗄  Configuring Redis..."
+ENV_FILE="$APP_DIR/backend/.env"
+sudo sed -i 's/^bind .*/bind 127.0.0.1 -::1/' /etc/redis/redis.conf
+sudo sed -i 's/^protected-mode .*/protected-mode yes/' /etc/redis/redis.conf
+if ! grep -q '^ARGUS_REDIS_URL=' "$ENV_FILE" 2>/dev/null; then
+    REDIS_PASSWORD="$(openssl rand -hex 32)"
+    sudo sed -i '/^requirepass /d' /etc/redis/redis.conf
+    echo "requirepass $REDIS_PASSWORD" | sudo tee -a /etc/redis/redis.conf > /dev/null
+    (umask 077; echo "ARGUS_REDIS_URL=redis://:$REDIS_PASSWORD@127.0.0.1:6379" >> "$ENV_FILE")
+fi
+chmod 600 "$ENV_FILE"
+sudo systemctl enable redis-server
+sudo systemctl restart redis-server
+REDISCLI_AUTH="$(sed -n 's|^ARGUS_REDIS_URL=redis://:\([^@]*\)@.*|\1|p' "$ENV_FILE")" redis-cli -h 127.0.0.1 ping | grep -q PONG \
+    || { echo "❌ Redis is not answering with the password in $ENV_FILE." >&2; exit 1; }
+
+# 6. nginx: serves the dashboard and forwards API, sign-in, photos and video to
 #    the backend on 127.0.0.1:3000.
 echo "🌐 Configuring NGINX..."
 cat << 'NGINX_CONF' | sudo tee /etc/nginx/sites-available/argus > /dev/null
@@ -142,8 +161,8 @@ cat << EOF
 
 ✅ Server setup complete. Next:
 
-1. Create $APP_DIR/backend/.env (see backend/.env.example) with at least the
-   lines below. Don't use the "dev" sign-in provider: the deploy runs in
+1. Add to $APP_DIR/backend/.env (see backend/.env.example; it already holds
+   ARGUS_REDIS_URL, which this script set up) at least the lines below. Don't use the "dev" sign-in provider: the deploy runs in
    production mode, where the backend refuses it.
      SESSION_SECRET=<random, 32+ characters>
      ARGUS_PUBLIC_URL=https://<this server's address>

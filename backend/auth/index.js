@@ -8,6 +8,8 @@
 
 import path from 'path';
 import session from 'express-session';
+import { RedisStore } from 'connect-redis';
+import { createClient } from 'redis';
 import * as client from 'openid-client';
 import { loadProviders, isLoopbackHost } from './providers.js';
 import { createRoleStore, roleAtLeast } from './roles.js';
@@ -33,6 +35,40 @@ function safeReturnTo(value) {
     if (!value.startsWith('/') || value.startsWith('//') || value.startsWith('/\\')) return '/';
     if (/[\r\n]/.test(value)) return '/';
     return value;
+}
+
+// Sessions live in Redis when ARGUS_REDIS_URL is set, so they survive restarts
+// and deploys. Production requires it. Local development falls back to memory
+// (everyone is signed out when the server restarts).
+async function createSessionStore() {
+    const url = process.env.ARGUS_REDIS_URL;
+    if (!url) {
+        if (process.env.NODE_ENV === 'production') {
+            throw new Error('ARGUS_REDIS_URL must be set in production (sessions must survive restarts). See backend/.env.example.');
+        }
+        console.warn('⚠️  ARGUS_REDIS_URL not set: sessions are kept in memory and end when the server restarts.');
+        return new session.MemoryStore();
+    }
+    // At startup, give up after a few tries so a wrong URL fails fast with a
+    // clear message. Once connected, keep reconnecting (up to every 5 s);
+    // requests that need a session fail with 500 until it is back.
+    let connectedOnce = false;
+    const redis = createClient({
+        url,
+        socket: {
+            reconnectStrategy: (retries, cause) =>
+                !connectedOnce && retries >= 3 ? cause : Math.min(250 * 2 ** retries, 5000),
+        },
+    });
+    redis.on('ready', () => { connectedOnce = true; });
+    // Without a listener, a connection error would crash the server.
+    redis.on('error', e => console.error(`Session store (Redis) error: ${e.message}`));
+    try {
+        await redis.connect();
+    } catch (e) {
+        throw new Error(`Could not connect to the session store at ARGUS_REDIS_URL: ${e.message}`);
+    }
+    return new RedisStore({ client: redis, prefix: 'argus:sess:' });
 }
 
 /**
@@ -70,9 +106,7 @@ export async function createAuth({ port, extraOrigins = [], onSecurityEvent = ()
         path.resolve(process.env.ARGUS_ROLES_FILE || path.join(process.cwd(), 'config', 'roles.json'))
     );
 
-    // NOTE: MemoryStore is fine for local development (sessions end on restart).
-    // A shared store (e.g. Redis or the database) is required before production.
-    const store = new session.MemoryStore();
+    const store = await createSessionStore();
     const sessionMiddleware = session({
         name: SESSION_COOKIE,
         secret: sessionSecret,
